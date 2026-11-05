@@ -1,0 +1,1 @@
+- Published multi-architecture `fleetdm/fleet` Docker images that include `linux/arm64` in addition to `linux/amd64`, so the Fleet server can run on arm64 hosts such as AWS Graviton EC2 instances and arm64 Kubernetes/EKS nodes. The image tag is unchanged (`fleetdm/fleet:<version>`); container runtimes automatically pull the matching architecture.

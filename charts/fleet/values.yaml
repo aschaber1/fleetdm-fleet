@@ -26,6 +26,8 @@ resources:
 
 # Node labels for pod assignment
 # ref: https://kubernetes.io/docs/user-guide/node-selection/
+# The fleetdm/fleet image is multi-arch (amd64 + arm64). To pin Fleet to arm64
+# nodes (e.g. AWS Graviton), set: nodeSelector: {kubernetes.io/arch: arm64}
 nodeSelector: {}
 
 # Tolerations for pod assignment

@@ -23,6 +23,11 @@ builds:
     goos:
       - linux
     goarch:
+      # arm64 is intentionally omitted here: the fleet server requires CGO
+      # (github.com/mattn/go-sqlite3 with the fts5 tag, used by the vulnerability
+      # engine), so its arm64 binary is built natively on an arm64 runner in a
+      # separate job and fused into a multi-arch manifest. See the goreleaser
+      # release workflow (build-fleet-arm64 job).
       - amd64
     flags:
       - -tags=full,fts5,netgo
@@ -121,6 +126,10 @@ archives:
     wrap_in_directory: true
 
 dockers:
+  # fleet server image (amd64). The arm64 counterpart is built in a separate
+  # job (see the release workflow) and the two are fused into the published
+  # multi-arch tags (fleetdm/fleet:{tag}, :v{major}) with docker buildx
+  # imagetools. These arch-suffixed tags are intermediate.
   - goos: linux
     goarch: amd64
     ids:
@@ -130,9 +139,12 @@ dockers:
     build_flag_templates:
       - "--build-arg=FLEET_VERSION={{.Version}}"
     image_templates:
-      - "fleetdm/fleet:{{ .Tag }}"
-      - "fleetdm/fleet:v{{ .Major }}"
+      - "fleetdm/fleet:{{ .Tag }}-amd64"
+      - "fleetdm/fleet:v{{ .Major }}-amd64"
 
+  # fleetctl convenience image is amd64-only (its tooling -- wine, Apple
+  # Transporter, wix -- is x86-bound). The fleetctl binary itself still ships
+  # arm64 via the archives above.
   - goos: linux
     goarch: amd64
     ids:

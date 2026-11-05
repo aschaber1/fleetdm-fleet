@@ -1,0 +1,65 @@
+version: 2
+
+# Builds the linux/arm64 fleet server image for snapshot/branch (Docker publish)
+# builds. See .goreleaser-fleet-arm64.yml for the tagged-release equivalent and
+# the rationale (the fleet server requires CGO, so arm64 must be built natively
+# on an arm64 runner). The Docker publish workflow fuses the resulting
+# fleetdm/fleet:{tag}-arm64 image with the amd64 image from
+# .goreleaser-snapshot.yml into the published fleetdm/fleet:{tag} tag.
+#
+# Keep the fleet build block in sync with .goreleaser-snapshot.yml.
+
+project_name: fleet
+
+snapshot:
+  version_template: "{{ .Env.FLEET_VERSION }}"
+
+monorepo:
+  tag_prefix: fleet-
+  dir: .
+
+before:
+  hooks:
+    - make deps
+    - make generate
+
+builds:
+  - id: fleet
+    dir: ./cmd/fleet/
+    binary: fleet
+    env:
+      - CGO_ENABLED=1
+    goos:
+      - linux
+    goarch:
+      - arm64
+    flags:
+      - -tags=full,fts5,netgo
+      - -trimpath
+    ldflags:
+      - -s
+      - -w
+      - -extldflags "-static"
+      - -X github.com/fleetdm/fleet/v4/server/version.appName={{ .ArtifactName }}
+      - -X github.com/fleetdm/fleet/v4/server/version.version={{ .Version }}
+      - -X github.com/fleetdm/fleet/v4/server/version.branch={{ .Branch }}
+      - -X github.com/fleetdm/fleet/v4/server/version.revision={{ .FullCommit }}
+      - -X github.com/fleetdm/fleet/v4/server/version.buildDate={{ time "2006-01-02" }}
+      - -X github.com/fleetdm/fleet/v4/server/version.buildUser={{ .Env.USER }}
+
+dockers:
+  - goos: linux
+    goarch: arm64
+    ids:
+      - fleet
+    dockerfile: tools/fleet-docker/Dockerfile
+    build_flag_templates:
+      - "--build-arg=FLEET_VERSION={{.Version}}"
+    image_templates:
+      - 'fleetdm/fleet:{{ envOrDefault "DOCKER_IMAGE_TAG" .Branch }}-arm64'
+
+release:
+  disable: true
+
+changelog:
+  disable: true

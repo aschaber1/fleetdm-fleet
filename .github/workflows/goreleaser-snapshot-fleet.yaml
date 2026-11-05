@@ -31,12 +31,100 @@ permissions:
   contents: read
 
 jobs:
+  # Build and push ONLY the linux/arm64 fleet server image, natively on an arm64
+  # runner. The fleet server requires CGO (github.com/mattn/go-sqlite3 with the
+  # fts5 tag, used by the vulnerability engine), so its arm64 binary must be
+  # built on arm64 rather than cross-compiled. Runs in parallel with the publish
+  # job (which builds the amd64 image); publish then fuses the two arch-suffixed
+  # tags into the published multi-arch tag.
+  build-fleet-arm64:
+    if: ${{ (github.repository == 'fleetdm/fleet') && (github.actor != 'dependabot[bot]') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04-arm
+    environment: Docker Hub
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a # v2.1.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
+
+      - name: Set up Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: "go.mod"
+          # Security best practice to disable caching in release/publish workflows
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@5e21ff4d9bc1a8cf6de233a3057d20ec6b3fb69d # v3.8.1
+        with:
+          node-version-file: package.json
+          check-latest: true
+          # Security best practice to disable caching in release/publish workflows
+          package-manager-cache: false
+
+      - name: Install Dependencies
+        run: make deps
+
+      - name: Sanitize branch name for Docker tag
+        id: sanitize_branch
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          SANITIZED="${BRANCH//\//-}"
+          echo "DOCKER_IMAGE_TAG=$SANITIZED" >> $GITHUB_OUTPUT
+
+      - name: Compute version from branch
+        id: compute_version
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          VERSION=$(tools/version-from-branch.sh "$BRANCH" 2>/dev/null)
+          if [ -z "$VERSION" ]; then
+            VERSION="0.0.0-SNAPSHOT-$(git rev-parse --short HEAD)"
+          fi
+          echo "FLEET_VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      # This config builds only the linux/arm64 fleet image. GoReleaser does not
+      # push in snapshot mode, so we push the arch-suffixed tag explicitly.
+      - name: Run GoReleaser (arm64 fleet image)
+        uses: goreleaser/goreleaser-action@90a3faa9d0182683851fbfa97ca1a2cb983bfca3 # v6.2.1
+        with:
+          distribution: goreleaser-pro
+          version: "~> 2"
+          args: release --snapshot --clean -f .goreleaser-fleet-arm64-snapshot.yml
+        env:
+          GORELEASER_KEY: ${{ secrets.GORELEASER_KEY }}
+          FLEET_VERSION: ${{ steps.compute_version.outputs.FLEET_VERSION }}
+          DOCKER_IMAGE_TAG: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}
+
+      - name: Publish arm64 Docker image
+        run: docker push fleetdm/fleet:${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}-arm64
+
+  # Build the amd64 image, fuse it with the arm64 image into the published
+  # multi-arch tag, run the RC vulnerability scans, and mirror to quay.io.
   publish:
     # Only run it when the push is to the fleetdm/fleet repo. Otherwise the secrets for pushing to
     # Docker will not be available.
     #
     # Also not run if author is dependabot (it doesn't have access to Github secrets).
     if: ${{ (github.repository == 'fleetdm/fleet') && (github.actor != 'dependabot[bot]') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: build-fleet-arm64
     runs-on: ubuntu-8core
     environment: Docker Hub
     steps:
@@ -54,6 +142,9 @@ jobs:
           # version (e.g. v4.87.1-0.<timestamp>-<commit>) instead of the v4.0.0 module base
           # that a shallow clone produces. Matches the release workflow.
           fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
 
       - name: Login to Docker Hub
         uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a # v2.1.0
@@ -111,6 +202,22 @@ jobs:
           FLEET_VERSION: ${{ steps.compute_version.outputs.FLEET_VERSION }}
           DOCKER_IMAGE_TAG: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}
 
+      # GoReleaser does not push in snapshot mode, so push the amd64 arch-suffixed
+      # image explicitly (the arm64 one was pushed by the build-fleet-arm64 job).
+      - name: Publish amd64 Docker images
+        run: docker push fleetdm/fleet --all-tags
+
+      # Fuse the amd64 + arm64 arch-suffixed images into the published multi-arch
+      # tag. This is the image the RC scans and quay.io mirror consume below.
+      - name: Create multi-arch fleet manifest
+        env:
+          TAG: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}
+        run: |
+          docker buildx imagetools create \
+            --tag fleetdm/fleet:${TAG} \
+            fleetdm/fleet:${TAG}-amd64 \
+            fleetdm/fleet:${TAG}-arm64
+
       - name: List VEX files
         id: generate_vex_files
         run: |
@@ -158,13 +265,9 @@ jobs:
           vex-location: ./security/vex/fleet
           exit-code: true
 
-      # Explicitly push the docker images as GoReleaser will not do so in snapshot mode
-      - name: Publish Docker images
-        run: docker push fleetdm/fleet --all-tags
-
       - name: List tags for push
         run: |
-          echo "The following tag will be pushed: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}"
+          echo "The following tag was pushed: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}"
 
       - name: Login to quay.io
         uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a # v2.1.0
@@ -177,9 +280,12 @@ jobs:
         env:
           TAG: ${{ steps.sanitize_branch.outputs.DOCKER_IMAGE_TAG }}
         run: |
-          docker tag fleetdm/fleet:${TAG} quay.io/fleetdm/fleet:${TAG}
           for i in {1..5}; do
-            docker push quay.io/fleetdm/fleet:${TAG} && break || sleep 10
+            # imagetools create copies the full multi-arch manifest to quay.io
+            # (docker tag would flatten it to a single arch).
+            docker buildx imagetools create \
+              --tag quay.io/fleetdm/fleet:${TAG} \
+              fleetdm/fleet:${TAG} && break || sleep 10
           done
 
       - name: Extract CVE list for Slack notification

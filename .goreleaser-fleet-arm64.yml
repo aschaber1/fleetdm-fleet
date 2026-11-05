@@ -1,0 +1,71 @@
+version: 2
+
+# Builds and pushes ONLY the linux/arm64 fleet server image.
+#
+# The fleet server requires CGO (github.com/mattn/go-sqlite3 with the fts5 tag,
+# used by the vulnerability engine), so its arm64 binary must be built natively
+# on an arm64 runner rather than cross-compiled. The main release config
+# (.goreleaser.yml) builds the amd64 image and everything else; the release
+# workflow runs this config on a native arm64 runner and then fuses the two
+# arch-suffixed tags into the published multi-arch tags with
+# `docker buildx imagetools create`.
+#
+# Keep the fleet build block (env, flags, ldflags) in sync with the `fleet`
+# build in .goreleaser.yml.
+
+project_name: fleet
+
+monorepo:
+  tag_prefix: fleet-
+  dir: .
+
+before:
+  hooks:
+    - make deps
+    - make generate
+
+builds:
+  - id: fleet
+    dir: ./cmd/fleet/
+    binary: fleet
+    env:
+      - CGO_ENABLED=1
+    goos:
+      - linux
+    goarch:
+      - arm64
+    flags:
+      - -tags=full,fts5,netgo
+      - -trimpath
+    ldflags:
+      - -s
+      - -w
+      - -extldflags "-static"
+      - -X github.com/fleetdm/fleet/v4/server/version.appName={{ .ArtifactName }}
+      - -X github.com/fleetdm/fleet/v4/server/version.version={{ .Version }}
+      - -X github.com/fleetdm/fleet/v4/server/version.branch={{ .Branch }}
+      - -X github.com/fleetdm/fleet/v4/server/version.revision={{ .FullCommit }}
+      - -X github.com/fleetdm/fleet/v4/server/version.buildDate={{ time "2006-01-02" }}
+      - -X github.com/fleetdm/fleet/v4/server/version.buildUser={{ .Env.USER }}
+
+dockers:
+  - goos: linux
+    goarch: arm64
+    ids:
+      - fleet
+    dockerfile: tools/fleet-docker/Dockerfile
+    build_flag_templates:
+      - "--build-arg=FLEET_VERSION={{.Version}}"
+    image_templates:
+      - "fleetdm/fleet:{{ .Tag }}-arm64"
+      - "fleetdm/fleet:v{{ .Major }}-arm64"
+
+# No archives/release: this config only produces and pushes the arm64 image.
+release:
+  disable: true
+
+snapshot:
+  version_template: "{{ .Tag }}-untagged"
+
+changelog:
+  disable: true

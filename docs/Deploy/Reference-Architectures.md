@@ -28,6 +28,10 @@ Fleet currently has three infrastructure dependencies: MySQL, Redis, and a TLS c
 
 ![Fleet's architecture diagram](https://raw.githubusercontent.com/fleetdm/fleet/main/docs/images/fleet-architecture-diagram.png)
 
+### Server architecture
+
+The `fleetdm/fleet` Docker image is published as a multi-architecture image supporting both `linux/amd64` and `linux/arm64`. This means the Fleet server can run on arm64 hosts, such as AWS Graviton EC2 instances and arm64 Kubernetes/EKS nodes, which are often more cost-effective than their amd64 equivalents. The image tag is the same for both architectures (for example `fleetdm/fleet:v4`); your container runtime automatically pulls the image that matches the node's architecture.
+
 ### MySQL
 
 Fleet uses MySQL extensively as its main database. Many cloud providers (such as [AWS](https://aws.amazon.com/rds/mysql/) and [GCP](https://cloud.google.com/sql/)) host reliable MySQL services which you may consider for this purpose. A well-supported MySQL [Docker image](https://hub.docker.com/_/mysql/) also exists if you would rather run MySQL in a container. 

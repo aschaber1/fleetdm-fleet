@@ -26,6 +26,10 @@ builds:
     goos:
       - linux
     goarch:
+      # arm64 is intentionally omitted here: the fleet server requires CGO, so
+      # its arm64 image is built natively on an arm64 runner via
+      # .goreleaser-fleet-arm64-snapshot.yml and fused with this amd64 image in
+      # the Docker publish workflow.
       - amd64
     flags:
       - -tags=full,fts5,netgo
@@ -65,6 +69,9 @@ builds:
       - -X github.com/fleetdm/fleet/v4/server/version.buildUser={{ .Env.USER }}
 
 dockers:
+  # fleet server image (amd64). The arm64 counterpart is built in a separate
+  # job (see the Docker publish workflow) and fused into the published tag with
+  # docker buildx imagetools. This arch-suffixed tag is intermediate.
   - goos: linux
     goarch: amd64
     ids:
@@ -74,4 +81,4 @@ dockers:
     build_flag_templates:
       - "--build-arg=FLEET_VERSION={{.Version}}"
     image_templates:
-      - 'fleetdm/fleet:{{ envOrDefault "DOCKER_IMAGE_TAG" .Branch }}'
+      - 'fleetdm/fleet:{{ envOrDefault "DOCKER_IMAGE_TAG" .Branch }}-amd64'
